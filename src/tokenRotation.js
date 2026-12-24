@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { isDate } from "node:util/types";
 import {
   LOCAL_PEPPER_STANDIN,
   readTtlMs,
@@ -28,7 +29,7 @@ import {
  * not use it.
  */
 export function requireRealPepper() {
-  const pepper = readPepper(); // throws when missing or empty
+  const pepper = readPepper(); // throws when empty
   const env = process.env.NODE_ENV;
   const inDevMode = env === "development";
   if (!inDevMode && pepper === LOCAL_PEPPER_STANDIN) {
@@ -75,10 +76,12 @@ export async function openFamily(store, ownerId, now = new Date()) {
  *
  * Order of checks, inside one transaction:
  *   - take the row lock for this digest, so two exchanges of the same token
- *     run one after the other
+ *     run one after the other; it covers the family, so a sign-out or a replay
+ *     cannot run in the middle of an exchange either
  *   - family already closed            -> FAMILY_CLOSED
  *   - this token already retired       -> REPLAY_DETECTED, and the family is closed
- *   - owner given and different        -> OWNER_MISMATCH
+ *   - owner given and different        -> OWNER_MISMATCH (null and undefined
+ *     mean no owner was given; the comparison is strict, so "1" is not 1)
  *   - expiry absent or not a real date -> EXPIRED_TOKEN
  *   - otherwise write the successor and retire this row
  *
@@ -108,15 +111,12 @@ export async function exchange(store, secret, claimedOwner) {
     if (row.familyClosedAt) return { err: { code: "FAMILY_CLOSED" } };
 
     if (row.retiredAt) {
-      trx.updateByFamily(row.familyId, { familyClosedAt: now });
+      await trx.updateByFamily(row.familyId, { familyClosedAt: now });
       return { err: { code: "REPLAY_DETECTED" } };
     }
 
-    if (
-      typeof claimedOwner === "number" &&
-      claimedOwner > 0 &&
-      row.ownerId !== claimedOwner
-    ) {
+    const ownerGiven = claimedOwner !== undefined && claimedOwner !== null;
+    if (ownerGiven && row.ownerId !== claimedOwner) {
       return { err: { code: "OWNER_MISMATCH" } };
     }
 
@@ -126,7 +126,8 @@ export async function exchange(store, secret, claimedOwner) {
     // a value that silently fails to parse must not become a token that never
     // expires.
     if (!row.expiry) return { err: { code: "EXPIRED_TOKEN" } };
-    const expiryMs = new Date(row.expiry).getTime();
+    const isDateValue = isDate(row.expiry) || typeof row.expiry === "string";
+    const expiryMs = isDateValue ? new Date(row.expiry).getTime() : NaN;
     if (!Number.isFinite(expiryMs) || expiryMs <= now.getTime()) {
       return { err: { code: "EXPIRED_TOKEN" } };
     }
@@ -135,13 +136,13 @@ export async function exchange(store, secret, claimedOwner) {
     const nextDigest = digestSecret(nextSecret);
     const nextExpiry = new Date(now.getTime() + readTtlMs());
 
-    trx.insert({
+    await trx.insert({
       digest: nextDigest,
       familyId: row.familyId,
       ownerId: row.ownerId,
       expiry: nextExpiry,
     });
-    trx.updateByDigest(digest, {
+    await trx.updateByDigest(digest, {
       retiredAt: now,
       successorDigest: nextDigest,
     });
@@ -161,18 +162,17 @@ export async function exchange(store, secret, claimedOwner) {
  * Sign-out: close the family the presented token belongs to.
  *
  * Returns true only when this call did the closing. A token that matches no
- * row, or whose family was already closed, returns false.
+ * row, or whose family was already closed, returns false. As in `exchange`, a
+ * misconfigured pepper throws. It takes the same row lock, so an exchange that
+ * is under way finishes first and its successor is closed as well.
  */
 export async function closeFamily(store, secret) {
   if (typeof secret !== "string" || secret.length === 0) return false;
-  let digest;
-  try {
-    digest = digestSecret(secret);
-  } catch {
-    return false;
-  }
-  const row = store.findByDigest(digest);
-  if (!row || row.familyClosedAt) return false;
-  store.updateByFamily(row.familyId, { familyClosedAt: new Date() });
-  return true;
+  const digest = digestSecret(secret);
+  return store.transaction(async (trx) => {
+    const presented = await trx.lockByDigest(digest);
+    if (!presented || presented.familyClosedAt) return false;
+    await trx.updateByFamily(presented.familyId, { familyClosedAt: new Date() });
+    return true;
+  });
 }
