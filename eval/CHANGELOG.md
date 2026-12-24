@@ -42,7 +42,8 @@ prompt, the sample code and the files the model is given all changed. New runs a
 - The sample code keeps its documented contract, and `eval/selfcheck/contract.mjs` tests it.
 - Transactions overlap as they do in a database, and only the row lock keeps two rotations
   of one token apart. The planted bug now removes that lock.
-- The suite must stay green on six edits that reword `src/` and change no behavior.
+- The suite must stay green on six edits that reword `src/` where the bugs are planted and
+  change no behavior. Tests tied to the source text there fail; it cannot catch every one.
 - The prompt says to leave the full suite passing, how to report a real bug, and to add
   tests in a new file and leave the existing test files alone.
 - The descriptions of the row lock, boot guard and expiry criteria say what is checked.

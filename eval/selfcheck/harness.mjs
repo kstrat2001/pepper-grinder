@@ -114,7 +114,7 @@ export class Grader {
     const verdict = output.match(/verdict: (pass|fail)/)?.[1];
     if (!verdict) throw new Error(`no verdict from darkmux:\n${output}`);
     const failed = output.split("\n").filter((line) => line.startsWith("  FAIL")).map((line) => line.slice(8).trim());
-    const missed = output.match(/criteria: (.*)/)?.[1] ?? "";
+    const missed = output.match(/criteria: .*missed \(([^)]*)\)/)?.[1].split(", ") ?? [];
     return { passed: verdict === "pass", failed, missed };
   }
 
@@ -128,15 +128,16 @@ function mismatch(expected, grade) {
   if (expected.fails === undefined) return grade.passed ? undefined : `should pass, failed: ${grade.failed.join(" | ")}`;
   if (grade.passed) return "should fail, passed";
   const reason = grade.failed.join(" | ");
-  if (expected.misses && !grade.missed.includes(expected.misses)) return `does not say ${expected.misses} is missed: ${grade.missed}`;
-  return expected.fails.test(reason) ? undefined : `failed for another reason: ${reason}`;
+  if (!expected.fails.test(reason)) return `failed for another reason: ${reason}`;
+  const [wanted, missed] = [expected.misses ?? [], grade.missed].map((ids) => [...ids].sort().join(", "));
+  return wanted === missed ? undefined : `should miss [${wanted}], missed [${missed}]`;
 }
 
 /**
  * Runs the plain checks, then grades every case. A case is `{ name, answer, fails?, misses? }`:
- * it must pass, or fail with a reason that matches `fails` and miss the criterion `misses`.
+ * it must pass, or fail with a reason that matches `fails` and miss exactly the criteria in `misses`.
  */
-export function selfcheck({ workload, checks, cases }) {
+export async function selfcheck({ workload, checks, cases }) {
   const { repo, filters } = options();
   const wanted = ({ name }) => filters.length === 0 || filters.some((f) => name.includes(f));
   let wrong = 0;
@@ -144,7 +145,13 @@ export function selfcheck({ workload, checks, cases }) {
     console.log(problem ? `WRONG  ${name}: ${problem}` : `ok     ${name}`);
     if (problem) wrong += 1;
   };
-  for (const check of checks.filter(wanted)) say(check.name, check.run(repo));
+  const queue = checks.filter(wanted).map((check) => ({ check }));
+  const waiting = [...queue];
+  const work = async () => {
+    for (let one = waiting.shift(); one; one = waiting.shift()) one.problem = await one.check.run(repo);
+  };
+  await Promise.all([work(), work(), work()]);
+  for (const { check, problem } of queue) say(check.name, problem);
   const grader = new Grader(repo, workload);
   try {
     for (const one of cases.filter(wanted)) say(one.name, mismatch(one, grader.grade(one.answer)));
@@ -174,6 +181,16 @@ export function commonChecks({ workload, contract }) {
         const log = existsSync(join(repo, "eval/CHANGELOG.md")) ? readFileSync(join(repo, "eval/CHANGELOG.md"), "utf8") : "";
         if (!readme.includes(`| Version | ${version} `)) return `eval/README.md does not say ${version}`;
         return log.match(/^## (\S+)/m)?.[1] === version ? undefined : `eval/CHANGELOG.md does not open with ${version}`;
+      },
+    },
+    {
+      name: "every criterion points at one place in its source file",
+      run(repo) {
+        const lost = document(repo).workload.verify.grade.criteria.filter(({ source }) => {
+          const path = join(repo, source.path);
+          return !existsSync(path) || readFileSync(path, "utf8").split(source.anchor).length !== 2;
+        });
+        return lost.length === 0 ? undefined : lost.map(({ id }) => id).join(", ");
       },
     },
     {

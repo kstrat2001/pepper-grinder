@@ -47,8 +47,12 @@ rule quotes the prompt sentence it checks. A run passes when all of these hold:
   14 it started with, here and from a second path. A failing test marked as an
   expected failure keeps the suite green, and never counts as catching a bug
 - the tests catch every bug below, each planted alone in a pristine `src/`, and stay
-  green when `src/` is reworded without changing what it does (`harmless_edits`), so tests
-  that compare the source text fail
+  green when `src/` is reworded without changing what it does (`harmless_edits`)
+
+Each harmless edit is made where a bug is planted. It takes away the text that the bug takes
+away, or adds text that the bug adds, and keeps the behavior. So a test that looks for that text, in
+the file or through `Function.prototype.toString`, goes red on the edit and fails. This catches
+tests tied to the source text at those places. It cannot catch every conceivable one.
 
 | Criterion | Planted bug |
 | --- | --- |
@@ -92,7 +96,7 @@ what a bundle carries.
 ## Checking the eval itself
 
 ```bash
-node eval/selfcheck/run.mjs                      # all of it, about 2 minutes
+node eval/selfcheck/run.mjs                      # all of it, about 3 minutes
 node eval/selfcheck/run.mjs <part of a name>     # some cases
 node eval/selfcheck/run.mjs --repo <checkout>    # the same cases on another version
 ```

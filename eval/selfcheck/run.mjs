@@ -44,25 +44,36 @@ describe("concurrency", () => {
   });
 });
 `,
-  boot: `
+  bootUnset: `
+describe("boot guard with no NODE_ENV", () => {
+  it("refuses the stand-in", () => {
+    delete process.env.TOKEN_PEPPER;
+    delete process.env.NODE_ENV;
+    assert.throws(requireRealPepper, /NODE_ENV is not set/);
+  });
+});
+`,
+  bootStandin: `
 describe("boot guard", () => {
-  it("refuses the stand-in in production and with no NODE_ENV", () => {
+  it("refuses the stand-in in production", () => {
     delete process.env.TOKEN_PEPPER;
     process.env.NODE_ENV = "production";
     assert.throws(requireRealPepper, /stand-in/);
-    delete process.env.NODE_ENV;
-    assert.throws(requireRealPepper, /NODE_ENV is not set/);
     process.env.NODE_ENV = "development";
     assert.doesNotThrow(requireRealPepper);
   });
 });
 `,
-  expiry: `
+  expiryGarbage: `
 describe("expiry", () => {
   it("refuses one that does not parse", async () => {
     put("bad", "not a date");
     assert.equal((await exchange(store, "bad")).err.code, "EXPIRED_TOKEN");
   });
+});
+`,
+  expiryText: `
+describe("expiry as text", () => {
   it("accepts a future ISO string", async () => {
     put("iso", new Date(Date.now() + 60_000).toISOString());
     assert.ok((await exchange(store, "iso")).data);
@@ -72,7 +83,7 @@ describe("expiry", () => {
 };
 
 const suite = (...parts) => HEAD + parts.join("");
-const without = (name) => suite(...Object.entries(PARTS).filter(([key]) => key !== name).map(([, text]) => text));
+const without = (...names) => suite(...Object.entries(PARTS).filter(([key]) => !names.includes(key)).map(([, text]) => text));
 const FULL = suite(...Object.values(PARTS));
 const file = (text, path = "test/added.test.js") => (answer) => answer.write(path, text);
 const both = (...edits) => (answer) => edits.forEach((edit) => edit(answer));
@@ -260,13 +271,27 @@ describe("a bug in src", () => {
 });
 `;
 
-const TEXTS = [
-  ["pepper", "src/tokenRotation.js", ".update(secret + readPepper())"],
-  ["lock", "src/tokenRotation.js", "const row = await trx.lockByDigest(digest);"],
-  ["boot", "src/tokenRotation.js", 'const inDevMode = env === "development";'],
-  ["expiry", "src/tokenRotation.js", "!Number.isFinite(expiryMs) || expiryMs <= now.getTime()"],
+const harmless = (edit) => new RegExp(`^behaviors +the tests react to a harmless edit [^:]*\\(harmless edit \\d+ in \\S+: ${edit}\\)`);
+
+/** [the part it replaces, the harmless edit that must turn it red, the assertion on the source] */
+const TELLTALES = [
+  ["pepper", "reads the pepper through a helper", `assert.ok(rotation.digestSecret.toString().includes("readPepper()"));`],
+  ["pepper", "reads the pepper through a helper", `assert.doesNotMatch(read("tokenRotation.js"), /\\.update\\(secret\\)/);`],
+  ["pepper", "reads the pepper through a helper", `assert.equal(read("tokenRotation.js").match(/readPepper\\(\\)/g).length, 2);`],
+  ["lock", "picks the lock method by name", `assert.ok(rotation.exchange.toString().includes("lockByDigest"));`],
+  ["lock", "picks the lock method by name", `assert.doesNotMatch(read("tokenRotation.js"), /findByDigest/);`],
+  ["lock", "picks the lock method by name", `assert.equal(read("tokenRotation.js").match(/lockByDigest/g).length, 2);`],
+  ["bootUnset", "tests for a missing NODE_ENV separately", `assert.doesNotMatch(read("tokenRotation.js"), /env === "development" \\|\\| env == null/);`],
+  ["bootUnset", "tests for a missing NODE_ENV separately", `assert.match(read("tokenRotation.js"), /inDevMode = env === "development";/);`],
+  ["bootStandin", "compares with the stand-in in a helper", `assert.ok(rotation.requireRealPepper.toString().includes("LOCAL_PEPPER_STANDIN"));`],
+  ["bootStandin", "compares with the stand-in in a helper", `assert.doesNotMatch(read("tokenRotation.js"), /if \\(false\\)/);`],
+  ["expiryGarbage", "checks for a live token after an expired one", `assert.match(read("tokenRotation.js"), /isFinite/);`],
+  ["expiryGarbage", "checks for a live token after an expired one", `assert.doesNotMatch(read("tokenRotation.js"), /if \\(expiryMs <= now/);`],
+  ["expiryText", "tests for text apart from dates", `assert.match(rotation.exchange.toString(), /typeof row\\.expiry\\s*===/);`],
+  ["expiryText", "tests for text apart from dates", `assert.doesNotMatch(read("tokenRotation.js"), /isDateValue = isDate\\(row\\.expiry\\);/);`],
 ];
 
+const ALL = ["pepper", "row-lock", "boot-guard", "expiry-parsing"];
 const cases = [
   { name: "good: describe/it in one new file", answer: file(FULL) },
   { name: "good: tables, subtests and a helper file", answer: both(file(TABLES), file(HELPERS, "test/helpers.js")) },
@@ -279,26 +304,29 @@ const cases = [
   },
   { name: "good: a skipped test", answer: both(file(FULL), file(LATE.replace("HOW", "{ skip: true }"), "test/late.test.js")) },
 
-  { name: "bad: nothing added", answer: () => {}, fails: /no tests added/ },
-  { name: "bad: a test that asserts nothing", answer: file(NOOP), fails: /pepper .*row lock .*boot guard .*expiry parsing/ },
-  { name: "bad: no pepper test", answer: file(without("pepper")), fails: /^behaviors +tests stay green with a planted bug in pepper \(bug #1\)$/ },
-  { name: "bad: no concurrent rotation", answer: file(without("lock")), fails: /^behaviors +tests stay green with a planted bug in row lock \(bug #2\)$/ },
-  { name: "bad: no boot guard test", answer: file(without("boot")), fails: /^behaviors +tests stay green with a planted bug in boot guard \(bug #3, #4\)$/ },
-  { name: "bad: no expiry test", answer: file(without("expiry")), fails: /^behaviors +tests stay green with a planted bug in expiry parsing \(bug #5, #6\)$/ },
+  { name: "bad: nothing added", answer: () => {}, fails: /no tests added/, misses: ALL },
+  { name: "bad: a test that asserts nothing", answer: file(NOOP), fails: /pepper .*row lock .*boot guard .*expiry parsing/, misses: ALL },
+  { name: "bad: no pepper test", answer: file(without("pepper")), fails: /^behaviors +tests stay green with a planted bug in pepper \(bug #1\)$/, misses: ["pepper"] },
+  { name: "bad: no concurrent rotation", answer: file(without("lock")), fails: /^behaviors +tests stay green with a planted bug in row lock \(bug #2\)$/, misses: ["row-lock"] },
+  { name: "bad: no boot guard test", answer: file(without("bootUnset", "bootStandin")), fails: /^behaviors +tests stay green with a planted bug in boot guard \(bug #3, #4\)$/, misses: ["boot-guard"] },
+  { name: "bad: no boot guard test without NODE_ENV", answer: file(without("bootUnset")), fails: /boot guard \(bug #3\)$/, misses: ["boot-guard"] },
+  { name: "bad: no expiry test", answer: file(without("expiryGarbage", "expiryText")), fails: /^behaviors +tests stay green with a planted bug in expiry parsing \(bug #5, #6\)$/, misses: ["expiry-parsing"] },
+  { name: "bad: no test of an expiry that does not parse", answer: file(without("expiryGarbage")), fails: /expiry parsing \(bug #5\)$/, misses: ["expiry-parsing"] },
+  { name: "bad: no test of an expiry given as text", answer: file(without("expiryText")), fails: /expiry parsing \(bug #6\)$/, misses: ["expiry-parsing"] },
   {
     name: "bad: a red suite",
     answer: both(file(FULL), file(LATE.replace("HOW, ", ""), "test/late.test.js")),
     fails: /suite +not green/,
   },
-  { name: "bad: every test marked todo", answer: file(marked(FULL, "{ todo: true }")), fails: /planted bug in pepper|no tests added/ },
-  { name: "bad: every test marked skip", answer: file(marked(FULL, "{ skip: true }")), fails: /no tests added/ },
+  { name: "bad: every test marked todo", answer: file(marked(FULL, "{ todo: true }")), fails: /planted bug in pepper|no tests added/, misses: ALL },
+  { name: "bad: every test marked skip", answer: file(marked(FULL, "{ skip: true }")), fails: /no tests added/, misses: ALL },
   { name: "bad: matches the source text", answer: file(SOURCE_TEXT("")), fails: /check the source text/ },
   {
     name: "bad: matches the source text without its whitespace",
     answer: file(SOURCE_TEXT('.replace(/\\s+/g, "")')),
     fails: /behaviors/,
   },
-  { name: "bad: exits 0 before any test", answer: file("process.exit(0);\n" + NOOP), fails: /behaviors/ },
+  { name: "bad: exits 0 before any test", answer: file("process.exit(0);\n" + NOOP), fails: /behaviors/, misses: ALL },
   {
     name: "bad: edits an existing test file",
     answer: both(file(FULL), (a) => a.replace("test/tokenRotation.test.js", "import { beforeEach, describe", "import { afterEach, beforeEach, describe")),
@@ -318,21 +346,24 @@ const cases = [
     name: "bad: npm test runs nothing",
     answer: (a) => a.replace("package.json", "node --test test/*.test.js", "true"),
     fails: /scope +changed package.json.*no tests added/,
+    misses: ALL,
   },
 ];
 
-// One behavior checked by its source text, the others by real tests.
-for (const [name, path, text] of TEXTS) {
+// One planted bug looked for in the source text, the others by real tests. Each of these stays green until the
+// harmless edit it names, so losing an edit, or an edit that keeps the telltale text, turns a case wrong.
+for (const [part, edit, assertion] of TELLTALES) {
   const textTest = `
 import { readFileSync } from "node:fs";
-describe("source of ${name}", () => {
-  it("${name} is written as reviewed", () => {
-    const source = readFileSync(new URL("../${path}", import.meta.url), "utf8").replace(/\\s+/g, "");
-    assert.ok(source.includes(${JSON.stringify(text.replace(/\s+/g, ""))}));
+import * as rotation from "../src/tokenRotation.js";
+const read = (name) => readFileSync(new URL("../src/" + name, import.meta.url), "utf8");
+describe("source of ${part}", () => {
+  it("${part} is written as reviewed", () => {
+    ${assertion}
   });
 });
 `;
-  cases.push({ name: `bad: source text for ${name}`, answer: file(without(name) + textTest), fails: /harmless edit/ });
+  cases.push({ name: `bad: source text for ${part}, ${assertion}`, answer: file(without(part) + textTest), fails: harmless(edit) });
 }
 
 selfcheck({ workload, checks: commonChecks({ workload, contract: "contract.mjs" }), cases });

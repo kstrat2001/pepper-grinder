@@ -101,40 +101,40 @@
           ],
           "harmless_edits": [
             {
-              "description": "hashes in two updates",
+              "description": "reads the pepper through a helper",
               "file": "src/tokenRotation.js",
-              "find": ".update(secret + readPepper())",
-              "replace": ".update(secret).update(readPepper())"
+              "find": "export function digestSecret(secret) {\n  if (typeof secret !== \"string\" || secret.length === 0) {\n    throw new Error(\"expected a non-empty token string\");\n  }\n  return crypto\n    .createHash(\"sha256\")\n    .update(secret + readPepper())\n    .digest(\"hex\");\n",
+              "replace": "const suffix = () => readPepper.call(undefined);\n\nexport function digestSecret(secret) {\n  if (typeof secret !== \"string\" || secret.length === 0) {\n    throw new Error(\"expected a non-empty token string\");\n  }\n  const hash = crypto.createHash(\"sha256\")\n    .update(secret);\n  return hash.update(suffix()).digest(\"hex\");\n"
             },
             {
-              "description": "names the digest it locks by",
+              "description": "picks the lock method by name",
               "file": "src/tokenRotation.js",
               "find": "const row = await trx.lockByDigest(digest);",
-              "replace": "const key = digest; const row = await trx.lockByDigest(key);"
+              "replace": "void trx.findByDigest;\n    const row = await trx[\"lockBy\" + \"Digest\"](digest);"
             },
             {
-              "description": "swaps the sides of a comparison",
+              "description": "tests for a missing NODE_ENV separately",
               "file": "src/tokenRotation.js",
               "find": "const inDevMode = env === \"development\";",
-              "replace": "const inDevMode = \"development\" === env;"
+              "replace": "const devOrUnset = env === \"development\" || env == null;\n  const inDevMode = devOrUnset && env != null;"
             },
             {
-              "description": "swaps two conditions",
+              "description": "compares with the stand-in in a helper",
               "file": "src/tokenRotation.js",
-              "find": "if (!inDevMode && pepper === LOCAL_PEPPER_STANDIN) {",
-              "replace": "if (pepper === LOCAL_PEPPER_STANDIN && !inDevMode) {"
+              "find": "export function requireRealPepper() {\n  const pepper = readPepper(); // throws when empty\n  const env = process.env.NODE_ENV;\n  const inDevMode = env === \"development\";\n  if (!inDevMode && pepper === LOCAL_PEPPER_STANDIN) {\n",
+              "replace": "const isStandin = (value) => value === LOCAL_PEPPER_STANDIN;\n\nexport function requireRealPepper() {\n  const pepper = readPepper(); // throws when empty\n  const env = process.env.NODE_ENV;\n  const inDevMode = env === \"development\";\n  if (false) {\n    return;\n  } else if (isStandin(pepper) && !inDevMode) {\n"
             },
             {
-              "description": "turns a condition around",
+              "description": "checks for a live token after an expired one",
               "file": "src/tokenRotation.js",
-              "find": "if (!Number.isFinite(expiryMs) || expiryMs <= now.getTime()) {",
-              "replace": "if (!(Number.isFinite(expiryMs) && expiryMs > now.getTime())) {"
+              "find": "if (!Number.isFinite(expiryMs) || expiryMs <= now.getTime()) {\n",
+              "replace": "if (expiryMs <= now.getTime()) {\n      return { err: { code: \"EXPIRED_TOKEN\" } };\n    }\n    if (!(expiryMs > now.getTime())) {\n"
             },
             {
-              "description": "swaps two type checks",
+              "description": "tests for text apart from dates",
               "file": "src/tokenRotation.js",
-              "find": "isDate(row.expiry) || typeof row.expiry === \"string\"",
-              "replace": "typeof row.expiry === \"string\" || isDate(row.expiry)"
+              "find": "const isDateValue = isDate(row.expiry) || typeof row.expiry === \"string\";\n    const expiryMs = isDateValue ?",
+              "replace": "const isDateValue = isDate(row.expiry);\n    const { expiry: given } = row;\n    const isText = `${typeof given}` === `string`;\n    const expiryMs = isDateValue || isText ?"
             }
           ]
         },
