@@ -101,8 +101,4 @@ describe("closeFamily", () => {
   it("returns false when no row has this token", async () => {
     assert.equal(await closeFamily(store, "nope"), false);
   });
-
-  // TODO: no test yet for a family that is already closed. A second call
-  // should return false, since the return value tells the caller whether
-  // this call was the one that closed it.
 });
